@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:path_provider/path_provider.dart';
@@ -7,6 +8,48 @@ import 'paid.dart';
 import 'config/build_config.dart';
 
 class SettingsDialog {
+  static const String _paidPackageName = 'com.ant_revolution.ant_camera_paid';
+  static const MethodChannel _appsChannel = MethodChannel('ant_camera/apps');
+
+  // 무료 버전에서 유료 기능을 눌렀을 때: 안내와 함께 유료 버전 스토어 페이지로 가는 버튼 제공
+  static Future<void> _showUpgradeDialog(BuildContext context) {
+    return showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        icon: const Icon(Icons.workspace_premium, size: 36),
+        title: const Text('Paid Version Feature'),
+        content: const Text(
+          'Folder category management is available in the paid version.\n\n'
+          'With the paid version you can add, rename, reorder and delete '
+          'folder categories.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Later'),
+          ),
+          // 스토어 이동은 Android(플레이스토어)만 지원
+          if (Platform.isAndroid)
+            FilledButton.icon(
+              icon: const Icon(Icons.shop),
+              label: const Text('Get Paid Version'),
+              onPressed: () async {
+                Navigator.pop(dialogContext);
+                try {
+                  await _appsChannel.invokeMethod<String>(
+                    'openStore',
+                    {'packageName': _paidPackageName},
+                  );
+                } catch (e) {
+                  print('스토어 열기 실패: $e');
+                }
+              },
+            ),
+        ],
+      ),
+    );
+  }
+
   // 저장 경로를 불러오는 함수
   static Future<Map<String, dynamic>> loadSavePath() async {
     print('_loadSavePath 함수 시작');
@@ -245,12 +288,8 @@ class SettingsDialog {
                               getDefaultPhotoPath,
                             );
                           } else {
-                            // 무료 버전: 유료 버전 안내 메시지 표시
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text('Folder category management is available in the paid version.'),
-                              ),
-                            );
+                            // 무료 버전: 유료 버전 안내 알림창 표시
+                            _showUpgradeDialog(context);
                           }
                         },
                       ),

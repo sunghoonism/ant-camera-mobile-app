@@ -23,6 +23,14 @@ class MainActivity : FlutterActivity() {
                             result.success(openAppOrStore(packageName))
                         }
                     }
+                    "openStore" -> {
+                        val packageName = call.argument<String>("packageName")
+                        if (packageName.isNullOrEmpty()) {
+                            result.error("ARG", "packageName is required", null)
+                        } else {
+                            result.success(openStore(packageName))
+                        }
+                    }
                     else -> result.notImplemented()
                 }
             }
@@ -36,7 +44,11 @@ class MainActivity : FlutterActivity() {
             startActivity(launchIntent)
             return "app"
         }
+        return openStore(packageName)
+    }
 
+    /** 플레이스토어의 앱 페이지를 연다. 열었으면 "store", 실패하면 "failed" */
+    private fun openStore(packageName: String): String {
         // 1) 구글 플레이스토어 앱으로 직접 (갤럭시 스토어 등 선택 창이 뜨지 않도록 패키지 지정)
         // 2) 플레이스토어 앱이 없으면 market:// 을 처리하는 다른 스토어
         // 3) 그것도 없으면 웹 브라우저로 플레이스토어 페이지
