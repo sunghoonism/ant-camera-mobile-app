@@ -1,6 +1,7 @@
+import 'dart:async';
 import 'dart:io';
-import 'package:flutter/material.dart';
-import 'package:camerawesome/camerawesome_plugin.dart';
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -9,6 +10,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'settings.dart';
 import 'permissions.dart';
+import 'camera_view.dart';
+import 'location_service.dart';
 
 void main() {
   runApp(const MyApp());
@@ -36,7 +39,8 @@ class AntCameraScreen extends StatefulWidget {
   State<AntCameraScreen> createState() => _AntCameraScreenState();
 }
 
-class _AntCameraScreenState extends State<AntCameraScreen> {
+class _AntCameraScreenState extends State<AntCameraScreen>
+    with WidgetsBindingObserver {
   final List<String> defaultTags = ['my', 'home', 'company', 'school', 'etc'];
   List<String> tags = [];
   String? selectedTag = "etc";
@@ -48,7 +52,16 @@ class _AntCameraScreenState extends State<AntCameraScreen> {
   final TextEditingController _pathController = TextEditingController();
 
   // 위치 정보 저장 상태
-  bool _saveLocationInfo = false;
+  bool _saveLocationInfo = true; // 기본값: GPS 켜짐
+  final LocationService _locationService = LocationService();
+
+  // 화면 위쪽 알림 (아래쪽 SnackBar 는 촬영 버튼을 가려서 위쪽에 직접 표시)
+  String? _topMessage;
+  String? _topMessageDetail;
+  Timer? _topMessageTimer;
+
+  static const String _antGalleryPackage = 'com.ant_revolution.ant_gallary';
+  static const MethodChannel _appsChannel = MethodChannel('ant_camera/apps');
   
   // 권한 상태
   bool _permissionsGranted = false;
@@ -64,15 +77,149 @@ class _AntCameraScreenState extends State<AntCameraScreen> {
     _loadTags();
     _loadSavePath();
     _loadSelectedTag();
+    WidgetsBinding.instance.addObserver(this);
     _checkAndRequestPermissions();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // 백그라운드에서는 위치 수신을 멈춰 배터리를 아낀다.
+    if (state == AppLifecycleState.paused) {
+      _locationService.stop();
+    } else if (state == AppLifecycleState.resumed) {
+      _syncLocationService();
+    }
   }
 
   // 권한 확인 및 요청
   Future<void> _checkAndRequestPermissions() async {
     final result = await PermissionManager.checkAndRequestPermissions(context);
+    if (!mounted) return;
     setState(() {
       _permissionsGranted = result;
     });
+    _syncLocationService();
+  }
+
+  // GPS 설정에 맞춰 위치 수신 시작/중지 (권한 요청은 하지 않음)
+  Future<void> _syncLocationService() async {
+    if (_saveLocationInfo) {
+      await _locationService.start(requestPermission: false);
+    } else {
+      _locationService.stop();
+    }
+  }
+
+  // GPS 버튼: 위치 정보 저장 켜기/끄기
+  Future<void> _toggleLocation() async {
+    bool enable = !_saveLocationInfo;
+    String message = enable ? 'GPS on: location will be saved' : 'GPS off';
+
+    if (enable) {
+      final result = await _locationService.start();
+      switch (result) {
+        case LocationStartResult.ok:
+          break;
+        case LocationStartResult.serviceDisabled:
+          enable = false;
+          message = 'Please turn on location services on your device.';
+        case LocationStartResult.denied:
+          enable = false;
+          message = 'Location permission is required for GPS.';
+        case LocationStartResult.deniedForever:
+          enable = false;
+          message = 'Location permission is blocked. Please allow it in settings.';
+      }
+    } else {
+      _locationService.stop();
+    }
+
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('saveLocationInfo', enable);
+    if (!mounted) return;
+    setState(() => _saveLocationInfo = enable);
+    _showTopMessage(message);
+  }
+
+  // 화면 위쪽에 잠깐 메시지 표시. [detail] 이 있으면 'View Details' 버튼으로 보여준다.
+  void _showTopMessage(
+    String message, {
+    String? detail,
+    Duration duration = const Duration(seconds: 2),
+  }) {
+    _topMessageTimer?.cancel();
+    setState(() {
+      _topMessage = message;
+      _topMessageDetail = detail;
+    });
+    _topMessageTimer = Timer(duration, () {
+      if (mounted) setState(() => _topMessage = null);
+    });
+  }
+
+  Widget _buildTopMessage() {
+    final message = _topMessage;
+    return Positioned(
+      top: 62, // 플래시/GPS 버튼 줄 바로 아래
+      left: 12,
+      right: 12,
+      child: IgnorePointer(
+        // 메시지가 없거나 상세 버튼이 없으면 터치를 카메라 화면으로 통과시킨다.
+        ignoring: message == null || _topMessageDetail == null,
+        child: AnimatedOpacity(
+          opacity: message == null ? 0 : 1,
+          duration: const Duration(milliseconds: 200),
+          child: Container(
+            padding: const EdgeInsets.only(left: 14, right: 4),
+            constraints: const BoxConstraints(minHeight: 40),
+            decoration: BoxDecoration(
+              color: Colors.black.withValues(alpha: 0.75),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    child: Text(
+                      message ?? '',
+                      style: const TextStyle(color: Colors.white, fontSize: 14),
+                    ),
+                  ),
+                ),
+                if (_topMessageDetail != null)
+                  TextButton(
+                    onPressed: () => _showTopMessage(
+                      _topMessageDetail!,
+                      duration: const Duration(seconds: 3),
+                    ),
+                    child: const Text(
+                      'View Details',
+                      style: TextStyle(color: Colors.lightGreenAccent),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  // Ant Gallery 앱 실행 (없으면 플레이스토어 페이지로 이동)
+  Future<void> _openAntGallery() async {
+    try {
+      final result = await _appsChannel.invokeMethod<String>(
+        'openAppOrStore',
+        {'packageName': _antGalleryPackage},
+      );
+      if (result == 'failed' && mounted) {
+        _showTopMessage('Could not open Ant Gallery or Play Store.');
+      }
+    } catch (e) {
+      print('Ant Gallery 실행 실패: $e');
+      if (mounted) _showTopMessage('Could not open Ant Gallery.');
+    }
   }
 
   Future<void> _loadTags() async {
@@ -95,6 +242,7 @@ class _AntCameraScreenState extends State<AntCameraScreen> {
       _saveLocationInfo = settings['saveLocationInfo'];
       _pathController.text = settings['photoSavePath'];
     });
+    _syncLocationService();
   }
 
   // 기본 사진 저장 경로 가져오기
@@ -123,6 +271,9 @@ class _AntCameraScreenState extends State<AntCameraScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _locationService.stop();
+    _topMessageTimer?.cancel();
     _tagController.dispose();
     _pathController.dispose();
     super.dispose();
@@ -144,6 +295,7 @@ class _AntCameraScreenState extends State<AntCameraScreen> {
         setState(() {
           _saveLocationInfo = value;
         });
+        _syncLocationService();
       },
       onPathChanged: (path, isCustom) {
         setState(() {
@@ -172,6 +324,51 @@ class _AntCameraScreenState extends State<AntCameraScreen> {
 
 
 
+  // 촬영한 사진을 저장할 전체 경로 생성 (태그별 폴더)
+  Future<String> _buildPhotoPath() async {
+    // 사용자가 설정한 경로가 있으면 그것을 사용, 없으면 기본 경로 사용
+    final String baseSavePath = (_isCustomPath && _photoSavePath != null)
+        ? _photoSavePath!
+        : await _getDefaultPhotoPath();
+    final fileName = 'ANT_${DateTime.now().millisecondsSinceEpoch}.jpg';
+    final tag = selectedTag;
+    final targetDir = tag != null ? '$baseSavePath/$tag' : baseSavePath;
+
+    try {
+      await Directory(targetDir).create(recursive: true);
+      return '$targetDir/$fileName';
+    } catch (e) {
+      print('저장 폴더 생성 실패: $e → 앱 내부 저장소 사용');
+      final appDir = await getApplicationDocumentsDirectory();
+      final appPath = tag != null
+          ? '${appDir.path}/AntCamera/$tag'
+          : '${appDir.path}/AntCamera';
+      await Directory(appPath).create(recursive: true);
+      return '$appPath/$fileName';
+    }
+  }
+
+  // 사진 저장 완료 알림
+  Future<void> _onPhotoSaved(File file) async {
+    // GPS 가 켜져 있으면 사진 EXIF 에 위치 기록
+    bool? gpsSaved;
+    if (_saveLocationInfo) {
+      final position = await _locationService.currentPosition();
+      gpsSaved = position != null &&
+          await LocationService.writeGpsExif(file, position);
+    }
+
+    if (!mounted) return;
+    final directory = file.parent.path;
+    String message = selectedTag != null
+        ? 'Photo saved in [$selectedTag] folder'
+        : 'Photo saved in default folder';
+    if (gpsSaved == false) message += ' (no GPS fix)';
+
+    // 촬영 버튼을 가리지 않도록 화면 위쪽에 표시 (연속 촬영 시 새 메시지로 교체)
+    _showTopMessage(message, detail: 'Save Path: $directory');
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -191,203 +388,27 @@ class _AntCameraScreenState extends State<AntCameraScreen> {
                       color: Colors.black,
                       borderRadius: BorderRadius.circular(8),
                     ),
-                    child: CameraAwesomeBuilder.awesome(
-                      previewAlignment: Alignment.bottomCenter,
-                      sensorConfig: SensorConfig.single(
-                        sensor: Sensor.position(SensorPosition.back),
-                        aspectRatio: CameraAspectRatios.ratio_16_9,
-                        flashMode: FlashMode.none,
-                        zoom: 0.0,
-                      ),
-                      saveConfig: SaveConfig.photo(
-                        pathBuilder: (sensors) async {
-                          // 사용자가 설정한 경로가 있으면 그것을 사용, 없으면 기본 경로 사용
-                          String baseSavePath;
-                          if (_isCustomPath && _photoSavePath != null) {
-                            // 사용자가 직접 설정한 경로를 그대로 사용
-                            baseSavePath = _photoSavePath!;
-                            print('커스텀 경로 사용: $baseSavePath');
-                          } else {
-                            // 기본 경로 사용
-                            baseSavePath = await _getDefaultPhotoPath();
-                            print('기본 경로 사용: $baseSavePath');
-                          }
-                          
-                          String tagFolderPath = baseSavePath;
-                          
-                          // 태그에 따른 폴더 경로 생성 (선택안함도 별도 폴더로 처리)
-                          if (selectedTag != null) {
-                            tagFolderPath = '$baseSavePath/$selectedTag';
-                            
-                            // 태그 폴더가 없으면 생성
-                            final tagDirPath = Directory(tagFolderPath);
-                            if (!await tagDirPath.exists()) {
-                              try {
-                                await tagDirPath.create(recursive: true);
-                                print('태그 폴더 생성 성공: $tagFolderPath');
-                              } catch (e) {
-                                print('태그 폴더 생성 실패: $e');
-                                // 실패 시 기본 경로 사용
-                                tagFolderPath = baseSavePath;
-                              }
-                            }
-                          }
-                          
-                          final fileName = 'ANT_${DateTime.now().millisecondsSinceEpoch}.jpg';
-                          final fullPath = '$tagFolderPath/$fileName';
-                          
-                          // 기본 디렉토리가 없으면 생성
-                          final dirPath = Directory(baseSavePath);
-                          if (!await dirPath.exists()) {
-                            try {
-                              await dirPath.create(recursive: true);
-                              print('기본 디렉토리 생성 성공: $baseSavePath');
-                            } catch (e) {
-                              print('기본 디렉토리 생성 실패: $e');
-                              
-                              // 앱 내부 저장소 시도
-                              final appDir = await getApplicationDocumentsDirectory();
-                              final appPath = '${appDir.path}/AntCamera';
-                              
-                              // 태그 폴더 경로 생성
-                              final appTagPath = selectedTag != null ? '$appPath/$selectedTag' : appPath;
-                              final appDirPath = Directory(appTagPath);
-                              if (!await appDirPath.exists()) {
-                                await appDirPath.create(recursive: true);
-                              }
-                              
-                              return SingleCaptureRequest('$appTagPath/$fileName', sensors.first);
-                            }
-                          }
-                          
-                          print('사진 저장 경로 설정: $fullPath, 위치 정보: $_saveLocationInfo, 태그: $selectedTag');
-                          
-                          // 첫 번째 센서(주요 카메라)로 사진 촬영 요청
-                          return SingleCaptureRequest(fullPath, sensors.first);
-                        },
-                      ),
-                      previewFit: CameraPreviewFit.fitWidth, // 카메라가 잘리지 않도록 contain 사용
-                      // UI 테마 설정
-                      theme: AwesomeTheme(
-                        bottomActionsBackgroundColor: Colors.transparent,
-                        buttonTheme: AwesomeButtonTheme(
-                          backgroundColor: Colors.black.withOpacity(0.5),
-                          iconSize: 22, // 아이콘 크기 줄임
-                          padding: const EdgeInsets.all(6), // 패딩 줄임
-                          foregroundColor: Colors.white,
-                        ),
-                      ),
-                      previewDecoratorBuilder: (state, preview) {
-                        print('previewDecoratorBuilder 호출');
-                        print('preview: $preview');
-                        return Stack(
-                          children: [
-                            
-                            // 상단에 커스텀 컨트롤 배치
-                            Positioned(
-                              top: 10,
-                              left: 10,
-                              right: 10,
-                              child: Row(
-                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                children: [
-                                  // 원하는 커스텀 컨트롤 추가
-                                ],
-                              ),
-                            ),
-                          ],
+                    child: AntCameraView(
+                      pathBuilder: _buildPhotoPath,
+                      onPhotoSaved: _onPhotoSaved,
+                      locationEnabled: _saveLocationInfo,
+                      onLocationToggle: _toggleLocation,
+                      onError: (e) {
+                        if (!mounted) return;
+                        _showTopMessage(
+                          'Error saving photo: $e',
+                          duration: const Duration(seconds: 4),
                         );
-                      },
-                      onMediaCaptureEvent: (mediaCapture) async {
-                        try {
-                          print('onMediaTap 호출: 미디어 캡처 성공');
-                          mediaCapture.captureRequest.when(
-                            single: (single) async {
-                              if (single.file != null) {
-                                print('저장된 파일 경로: ${single.file!.path}');
-                                final directory = File(single.file!.path).parent.path;
-                                // 파일이 실제로 존재하는지 확인
-                                final savedFile = File(single.file!.path);
-                                if (await savedFile.exists()) {
-                                  print('파일이 존재합니다. 크기: ${await savedFile.length()} 바이트');
-                                  //태그에 따른 저장 위치 메시지 생성
-                                  String saveLocationMsg = 'Photo saved in [$selectedTag] folder';
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(
-                                      content: Text(saveLocationMsg),
-                                      duration: const Duration(seconds: 2),
-                                      action: SnackBarAction(
-                                        label: 'View Details',
-                                        onPressed: () async {
-                                              ScaffoldMessenger.of(context).showSnackBar(
-                                                SnackBar(
-                                                  content: Text('Save Path: $directory'),
-                                                  duration: const Duration(seconds: 3),
-                                                ),
-                                              );
-                                        },
-                                      ),
-                                    ),
-                                  );
-                                } else {
-                                  print('⚠️ 파일이 존재하지 않습니다: ${single.file!.path}');
-                                }
-                              }
-                            },
-                            multiple: (multiple) async {
-                              // 멀티 센서 카메라의 경우 각 센서별로 처리
-                              multiple.fileBySensor.forEach((sensor, file) async {
-                                if (file != null) {
-                                  if (selectedTag != null) {
-                                    print('사진 저장 완료, 태그: $selectedTag, 센서: ${sensor.position == SensorPosition.front ? "front" : "back"}');
-                                  }
-                                  
-                                  if (mounted) {
-                                    // 태그에 따른 저장 위치 메시지 생성
-                                    String saveLocationMsg = 'Photo saved';
-                                    
-                                    if (selectedTag != null) {
-                                      saveLocationMsg = 'Photo saved in [$selectedTag] folder';
-                                    } else {
-                                      saveLocationMsg = 'Photo saved in default folder';
-                                    }
-                                    
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      SnackBar(
-                                        content: Text(saveLocationMsg),
-                                        duration: const Duration(seconds: 2),
-                                        action: SnackBarAction(
-                                          label: 'View Details',
-                                          onPressed: () {
-                                            ScaffoldMessenger.of(context).showSnackBar(
-                                              SnackBar(
-                                                content: Text('Save Path: ${file.path}'),
-                                                duration: const Duration(seconds: 3),
-                                              ),
-                                            );
-                                          },
-                                        ),
-                                      ),
-                                    );
-                                  }
-                                }
-                              });
-                            },
-                          );
-                        } catch (e) {
-                          if (mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(content: Text('Error saving photo: $e')),
-                            );
-                          }
-                        }
                       },
                     ),
                   ),
                 ),
               ),
             ),
-            
+
+            // 촬영/GPS 알림 (화면 위쪽)
+            _buildTopMessage(),
+
             // 하단 태그 영역
             Positioned(
               bottom: 10,
@@ -427,6 +448,15 @@ class _AntCameraScreenState extends State<AntCameraScreen> {
                         },
                       ),
                     ),
+                    // Ant Gallery 바로가기 (Android 전용, 미설치 시 플레이스토어로 이동)
+                    if (Platform.isAndroid)
+                      IconButton(
+                        icon: const Icon(Icons.photo_library, color: Colors.white, size: 20),
+                        padding: const EdgeInsets.only(left: 10, right: 4, top: 4, bottom: 4),
+                        constraints: const BoxConstraints(),
+                        tooltip: 'Open Ant Gallery',
+                        onPressed: _openAntGallery,
+                      ),
                   ],
                 ),
               ),
@@ -477,7 +507,7 @@ class _AntCameraScreenState extends State<AntCameraScreen> {
           _saveSelectedTag(selectedTag!); // 선택된 태그 저장
         },
         style: ElevatedButton.styleFrom(
-          backgroundColor: isSelected ? Colors.blue : Colors.black.withOpacity(0.5),
+          backgroundColor: isSelected ? Colors.blue : Colors.black.withValues(alpha: 0.5),
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4), // 패딩 더 줄임
           minimumSize: const Size(10, 24), // 크기 더 줄임
           shape: RoundedRectangleBorder(

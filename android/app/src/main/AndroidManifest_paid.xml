@@ -1,7 +1,8 @@
-﻿<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+﻿<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
-    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="32" tools:replace="android:maxSdkVersion" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
@@ -57,6 +58,8 @@
     </application>
     <!-- File URI scheme permissions for opening files -->
     <queries>
+        <!-- Ant Gallery 바로가기 버튼: 설치 여부 확인 및 실행 (Android 11+ 패키지 가시성) -->
+        <package android:name="com.ant_revolution.ant_gallary" />
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="file" />

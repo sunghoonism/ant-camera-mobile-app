@@ -1,5 +1,5 @@
 import 'dart:io';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:file_picker/file_picker.dart';
@@ -13,7 +13,13 @@ class SettingsDialog {
     final prefs = await SharedPreferences.getInstance();
     final customPath = prefs.getString('photoSavePath');
     final isCustom = prefs.getBool('isCustomPath') ?? false;
-    final saveLocation = prefs.getBool('saveLocationInfo') ?? false;
+    // 1.2.0 이전에는 GPS 스위치 없이 false 가 저장되던 문제가 있어,
+    // GPS 버튼이 생긴 뒤 처음 실행할 때 한 번만 기본값(켜짐)으로 되돌린다.
+    if (!(prefs.getBool('gpsDefaultMigrated') ?? false)) {
+      await prefs.setBool('saveLocationInfo', true);
+      await prefs.setBool('gpsDefaultMigrated', true);
+    }
+    final saveLocation = prefs.getBool('saveLocationInfo') ?? true;
     
     print('불러온 설정 - customPath: $customPath, isCustom: $isCustom, saveLocation: $saveLocation');
     
@@ -116,6 +122,9 @@ class SettingsDialog {
     required Function(String?) onSelectedTagChanged,
   }) {
     print('설정 다이얼로그 열기');
+    // 다이얼로그가 열려 있는 동안 카테고리를 여러 번 관리해도 최신 값을 쓰도록 로컬에 보관
+    List<String> currentTags = List.from(tags);
+    String? currentSelectedTag = selectedTag;
     showDialog(
       context: context,
       builder: (BuildContext context) {
@@ -153,7 +162,7 @@ class SettingsDialog {
                           try {
                             onSelectingFolderChanged(true);
                             
-                            String? selectedDirectory = await FilePicker.platform.getDirectoryPath();
+                            String? selectedDirectory = await FilePicker.getDirectoryPath();
                             
                             if (selectedDirectory != null) {
                               
@@ -200,7 +209,9 @@ class SettingsDialog {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.start,
                     children: [
-                      TextButton.icon(
+                      // 긴 문구가 잘리지 않도록 남은 폭 안에서 줄바꿈
+                      Expanded(
+                        child: TextButton.icon(
                         icon: Icon(
                           Icons.folder,
                           color: BuildConfig.isCategoryManagementEnabled 
@@ -208,7 +219,7 @@ class SettingsDialog {
                               : Colors.grey,
                         ),
                         label: Text(
-                          'Add and Manage Folder Categories',
+                          'Manage Folder Categories',
                           style: TextStyle(
                             color: BuildConfig.isCategoryManagementEnabled 
                                 ? null 
@@ -220,11 +231,17 @@ class SettingsDialog {
                             // 유료 버전: 카테고리 관리 대화상자 표시
                             CategoryManagement.showCategoryManagementDialog(
                               context,
-                              tags,
-                              selectedTag,
+                              currentTags,
+                              currentSelectedTag,
                               photoSavePath,
-                              onTagsChanged,
-                              onSelectedTagChanged,
+                              (newTags) {
+                                currentTags = List.from(newTags);
+                                onTagsChanged(newTags);
+                              },
+                              (newSelectedTag) {
+                                currentSelectedTag = newSelectedTag;
+                                onSelectedTagChanged(newSelectedTag);
+                              },
                               getDefaultPhotoPath,
                             );
                           } else {
@@ -236,6 +253,7 @@ class SettingsDialog {
                             );
                           }
                         },
+                      ),
                       ),
                     ],
                   ),

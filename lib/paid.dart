@@ -1,5 +1,5 @@
 import 'dart:io';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 
@@ -96,9 +96,22 @@ class CategoryManagement {
                               children: [
                                 IconButton(
                                   icon: const Icon(Icons.delete, color: Colors.red),
-                                  onPressed: () {
+                                  onPressed: () async {
+                                    final confirmed = await _confirmDeleteCategory(
+                                      context,
+                                      tag,
+                                      photoSavePath,
+                                      getDefaultPhotoPath,
+                                    );
+                                    if (!confirmed) return;
                                     setDialogState(() {
                                       tempTags.removeAt(index);
+                                      // 삭제한 카테고리가 선택돼 있었다면 다른 카테고리로 변경
+                                      if (currentSelectedTag == tag) {
+                                        currentSelectedTag = tempTags.contains('etc')
+                                            ? 'etc'
+                                            : (tempTags.isNotEmpty ? tempTags.first : null);
+                                      }
                                     });
                                   },
                                 ),
@@ -107,11 +120,9 @@ class CategoryManagement {
                             ),
                           );
                         }).toList(),
-                        onReorder: (oldIndex, newIndex) {
+                        // onReorderItem 은 newIndex 가 이미 보정되어 전달된다.
+                        onReorderItem: (oldIndex, newIndex) {
                           setDialogState(() {
-                            if (oldIndex < newIndex) {
-                              newIndex -= 1;
-                            }
                             final item = tempTags.removeAt(oldIndex);
                             tempTags.insert(newIndex, item);
                           });
@@ -206,11 +217,9 @@ class CategoryManagement {
                     onTagsChanged(tempTags);
                     await _saveTags(tempTags);
                     
-                    // 선택된 태그가 변경되었으면 저장
-                    if (currentSelectedTag != null) {
-                      onSelectedTagChanged(currentSelectedTag);
-                      await _saveSelectedTag(currentSelectedTag!);
-                    }
+                    // 선택된 태그 반영 (삭제로 선택이 바뀐 경우 포함)
+                    onSelectedTagChanged(currentSelectedTag);
+                    await _saveSelectedTag(currentSelectedTag);
                     
                     if (context.mounted) {
                       ScaffoldMessenger.of(context).showSnackBar(
@@ -228,6 +237,66 @@ class CategoryManagement {
     );
   }
 
+  // 카테고리 삭제 확인. 폴더와 사진은 기기에 그대로 남는다는 것을 알려준다.
+  static Future<bool> _confirmDeleteCategory(
+    BuildContext context,
+    String tag,
+    String? photoSavePath,
+    Future<String> Function() getDefaultPhotoPath,
+  ) async {
+    final String baseSavePath = photoSavePath ?? await getDefaultPhotoPath();
+    final Directory dir = Directory('$baseSavePath/$tag');
+    int photoCount = 0;
+    try {
+      if (await dir.exists()) {
+        photoCount = await dir.list().where((e) => e is File).length;
+      }
+    } catch (e) {
+      print('폴더 확인 실패: $e');
+    }
+    if (!context.mounted) return false;
+
+    final String message = photoCount > 0
+        ? 'The [$tag] category will be removed from the list.\n\n'
+            'Its folder and $photoCount photo(s) will NOT be deleted and stay on your device:\n${dir.path}'
+        : 'The [$tag] category will be removed from the list.\n\n'
+            'Any existing folder will stay on your device.';
+
+    final result = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete Category?'),
+        content: Text(message),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            style: TextButton.styleFrom(foregroundColor: Colors.red),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    return result ?? false;
+  }
+
+  // 같은 이름의 파일이 있으면 "이름 (1).jpg" 형태로 겹치지 않는 경로를 만든다.
+  static Future<File> _uniqueFile(String dirPath, String fileName) async {
+    File candidate = File('$dirPath/$fileName');
+    final int dot = fileName.lastIndexOf('.');
+    final String name = dot > 0 ? fileName.substring(0, dot) : fileName;
+    final String ext = dot > 0 ? fileName.substring(dot) : '';
+    int i = 1;
+    while (await candidate.exists()) {
+      candidate = File('$dirPath/$name ($i)$ext');
+      i++;
+    }
+    return candidate;
+  }
+
   // 폴더 이름 변경 처리 함수
   static Future<void> _renameFolders(
     Map<String, String> renamedTags,
@@ -236,7 +305,7 @@ class CategoryManagement {
   ) async {
     // photoSavePath가 있으면 그것을 사용, 없으면 기본 경로 사용
     final String baseSavePath = photoSavePath ?? await getDefaultPhotoPath();
-    
+
     for (final entry in renamedTags.entries) {
       final String oldPath = '$baseSavePath/${entry.key}';
       final String newPath = '$baseSavePath/${entry.value}';
@@ -244,48 +313,41 @@ class CategoryManagement {
       final Directory oldDirectory = Directory(oldPath);
       
       try {
-        if (await oldDirectory.exists()) {
-          // 새 디렉토리가 이미 존재하는지 확인
-          final Directory newDirectory = Directory(newPath);
-          if (!await newDirectory.exists()) {
-            // 새 디렉토리를 생성하고 이전 디렉토리의 내용을 복사
-            await newDirectory.create(recursive: true);
-            
-            // 이전 디렉토리의 모든 파일을 새 디렉토리로 이동
-            final List<FileSystemEntity> entities = await oldDirectory.list().toList();
-            for (final entity in entities) {
-              if (entity is File) {
-                final String fileName = entity.path.split('/').last;
-                final File newFile = File('$newPath/$fileName');
-                await entity.copy(newFile.path);
-                await entity.delete();
-              }
-            }
-            
-            // 이전 디렉토리 삭제
-            await oldDirectory.delete(recursive: true);
-            print('폴더 이름 변경 성공: $oldPath -> $newPath');
-          } else {
-            // 새 디렉토리가 이미 존재하는 경우
-            print('새 디렉토리가 이미 존재함: $newPath');
-            // 이전 디렉토리의 모든 파일을 새 디렉토리로 이동
-            final List<FileSystemEntity> entities = await oldDirectory.list().toList();
-            for (final entity in entities) {
-              if (entity is File) {
-                final String fileName = entity.path.split('/').last;
-                final File newFile = File('$newPath/$fileName');
-                if (!await newFile.exists()) {
-                  await entity.copy(newFile.path);
-                  await entity.delete();
-                }
-              }
-            }
-            
-            // 이전 디렉토리 삭제
-            await oldDirectory.delete(recursive: true);
-          }
-        } else {
+        if (!await oldDirectory.exists()) {
           print('기존 폴더가 존재하지 않음: $oldPath');
+          continue;
+        }
+
+        final Directory newDirectory = Directory(newPath);
+        if (!await newDirectory.exists()) {
+          // 대상 폴더가 없으면 폴더 자체를 이름 변경 (가장 안전하고 빠름)
+          try {
+            await oldDirectory.rename(newPath);
+            print('폴더 이름 변경 성공: $oldPath -> $newPath');
+            continue;
+          } catch (e) {
+            print('폴더 rename 실패, 파일 단위 이동으로 진행: $e');
+            await newDirectory.create(recursive: true);
+          }
+        }
+
+        // 파일을 하나씩 옮긴다. 이름이 겹치면 번호를 붙여 덮어쓰지 않는다.
+        final List<FileSystemEntity> entities = await oldDirectory.list().toList();
+        for (final entity in entities) {
+          if (entity is File) {
+            final String fileName = entity.uri.pathSegments.last;
+            final File target = await _uniqueFile(newPath, fileName);
+            await entity.copy(target.path);
+            await entity.delete();
+          }
+        }
+
+        // 옮기지 않은 것(하위 폴더 등)이 남아 있으면 이전 폴더를 지우지 않는다.
+        if (await oldDirectory.list().isEmpty) {
+          await oldDirectory.delete();
+          print('폴더 병합 완료: $oldPath -> $newPath');
+        } else {
+          print('이전 폴더에 남은 항목이 있어 삭제하지 않음: $oldPath');
         }
       } catch (e) {
         print('폴더 이름 변경 중 오류 발생: $e');
@@ -300,8 +362,12 @@ class CategoryManagement {
   }
 
   // 선택된 태그 저장
-  static Future<void> _saveSelectedTag(String tag) async {
+  static Future<void> _saveSelectedTag(String? tag) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('selectedTag', tag);
+    if (tag == null) {
+      await prefs.remove('selectedTag');
+    } else {
+      await prefs.setString('selectedTag', tag);
+    }
   }
 }
